@@ -311,6 +311,7 @@ export function mergeRows(args: {
       isRunning: item?.isRunning ?? false,
       isArchived,
       isSelf: id === selfId,
+      isElsewhere: false,
       activityAt: latest(item?.activityAt ?? null, rec?.activityAt ?? null),
       focusedAt: rec?.focusedAt ?? null,
       humanAt: humanAt.get(id) ?? null,
@@ -320,6 +321,26 @@ export function mergeRows(args: {
   }
 
   return rows
+}
+
+/**
+ * Rows the app did not return though they are as recent as the sessions it
+ * answered with: it may not have them, as when a second running copy of the
+ * app, which shares the index, started them. `recent` is the app's list of its
+ * most recent sessions; with none there is nothing to judge by.
+ */
+export function unlistedRecent(
+  rows: readonly Row[],
+  listed: ReadonlyMap<string, Listed>,
+  recent: readonly Listed[],
+): Row[] {
+  const times = recent.map(one => one.activityAt).filter((at): at is number => at !== null)
+  if (times.length === 0) return []
+  const oldest = Math.min(...times)
+
+  return rows.filter(
+    row => !row.isSelf && !listed.has(row.id) && row.activityAt !== null && row.activityAt >= oldest,
+  )
 }
 
 /** The time a row is sorted and cut off by. */

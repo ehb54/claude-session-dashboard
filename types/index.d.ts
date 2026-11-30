@@ -23,6 +23,8 @@ export type Row = {
   isArchived: boolean
   /** The session this dashboard runs in. */
   isSelf: boolean
+  /** This app says it has no such session: another running copy of it probably does. */
+  isElsewhere: boolean
   /** Last activity of any kind, as the app records it. */
   activityAt: number | null
   /** When the person last opened (focused) the session. */

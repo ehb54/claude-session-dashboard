@@ -14,6 +14,15 @@ import {
   refLabels,
 } from '../hooks/data'
 
+type Body = Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>
+type Kit = Parameters<Body>[0]
+type On = Parameters<Body>[1]
+
+/** What `process.run` answers. */
+const runResult = (exitCode: number, stdout = '', stderr = '') => ({
+  value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
+})
+
 const NOW = Date.parse('2026-11-13T12:00:00Z')
 const MIN = 60_000
 const DAY = 24 * 60 * MIN
@@ -144,7 +153,7 @@ const json = (value: unknown) => ({
   value: { content: [{ type: 'text', text: JSON.stringify(value) }], isError: false },
 })
 
-const fakeFiles = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
+const fakeFiles = (on: On) => {
   on('fs.exists', (_, e) => ({ value: e.path === INDEX || e.path === '/usr/bin/open' }))
   on('fs.list', (_, e) => {
     const names = dirs[e.path]
@@ -208,12 +217,12 @@ test('every session shows, sorted by last touch or activity, filtered, and opens
   on('process.run', (_, e) => {
     // No perl or shell here, so transcripts are read whole; the opener is recorded.
     if (e.argv[0] === 'sh' || e.argv[0] === 'perl') {
-      return { value: { exitCode: 127, stdout: '', stderr: 'not here' } }
+      return runResult(127, '', 'not here')
     }
     opened.push([...e.argv])
     steps.push(`open ${e.argv[e.argv.length - 1]}`)
 
-    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    return runResult(0, '', '')
   })
   on('ui.panes', () => ({ value: [] }))
   const toasts: string[] = []
@@ -325,7 +334,7 @@ test('without the app lookups the index still lists every session, and says so',
   fakeFiles(on)
   const toasts: string[] = []
   on('mcp.call', () => ({ value: { content: [{ type: 'text', text: 'Error: too large' }], isError: false } }))
-  on('process.run', () => ({ value: { exitCode: 127, stdout: '', stderr: '' } }))
+  on('process.run', () => (runResult(127, '', '')))
   on('ui.panes', () => ({ value: [] }))
   on('ui.toast', (_, e) => {
     toasts.push(String((e as { text?: unknown }).text ?? JSON.stringify(e)))
@@ -408,7 +417,7 @@ test('helpers', async () => {
 })
 
 /** Answers the lookups of the first test's app: groups, the window, the sessions. */
-const app = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
+const app = (on: On) => {
   on('mcp.call', (_, e) => {
     if (e.server === 'ccd_sidebar' && e.tool === 'list_groups') return json(groups)
     if (e.server === 'ccd_window' && e.tool === 'get_window_layout') {
@@ -433,7 +442,7 @@ test('perl scans the transcripts; pull requests and issues fold, unfold and open
   const ran: string[][] = []
   on('process.run', (_, e) => {
     ran.push([...e.argv])
-    if (e.argv[0] === 'perl' && e.argv[2] === 'exit 0') return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    if (e.argv[0] === 'perl' && e.argv[2] === 'exit 0') return runResult(0, '', '')
     if (e.argv[0] === 'perl') {
       // perl -e <script> <marker> <path>: a prompt 3 minutes ago, unlike the file read whole.
       expect(e.argv[3]).toBe(HUMAN_MARKER)
@@ -441,11 +450,11 @@ test('perl scans the transcripts; pull requests and issues fold, unfold and open
         ? [`"timestamp":"${iso(NOW - 3 * MIN)}"`, ...[...countIssues(transcriptA)].map(([url, n]) => `${n} ${url}`)].join('\n')
         : ''
 
-      return { value: { exitCode: 0, stdout, stderr: '' } }
+      return runResult(0, stdout)
     }
-    if (e.argv[0] === 'sh') return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    if (e.argv[0] === 'sh') return runResult(0, '', '')
 
-    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    return runResult(0, '', '')
   })
 
   for (const surface of ['desktop', 'terminal'] as const) {
@@ -486,16 +495,16 @@ test('without perl, grep through sh scans the transcripts', async ($, on) => {
   fakeFiles(on)
   app(on)
   on('process.run', (_, e) => {
-    if (e.argv[0] === 'perl') return { value: { exitCode: 127, stdout: '', stderr: 'no perl' } }
-    if (e.argv[0] === 'sh' && e.argv[2] === 'exit 0') return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    if (e.argv[0] === 'perl') return runResult(127, '', 'no perl')
+    if (e.argv[0] === 'sh' && e.argv[2] === 'exit 0') return runResult(0, '', '')
     if (e.argv[0] === 'sh' && e.argv[4] === `${PROJECT}/cli-a.jsonl`) {
       expect(e.argv[2]).toMatch(/grep -F -- \/issues\//)
       const stdout = `"timestamp":"${iso(NOW - 4 * MIN)}"\n   1 ${GH}/app/issues/4\n`
 
-      return { value: { exitCode: 0, stdout, stderr: '' } }
+      return runResult(0, stdout)
     }
 
-    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    return runResult(0, '', '')
   })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -507,15 +516,15 @@ test('without perl, grep through sh scans the transcripts', async ($, on) => {
 })
 
 /** Answers every app lookup with an empty list: rows then come from the index alone. */
-const quietApp = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
+const quietApp = (on: On) => {
   on('mcp.call', () => ({ value: { content: [{ type: 'text', text: '[]' }], isError: false } }))
-  on('process.run', () => ({ value: { exitCode: 127, stdout: '', stderr: '' } }))
+  on('process.run', () => (runResult(127, '', '')))
   on('ui.panes', () => ({ value: [] }))
   on('ui.toast', () => ({ value: undefined }))
 }
 
 /** A store in memory the test can read: what the mod saved across sessions. */
-const fakeStore = (on: Parameters<Parameters<typeof test>[1]>[1], saved: Record<string, unknown>) => {
+const fakeStore = (on: On, saved: Record<string, unknown>) => {
   on('store.get', (_, e) => ({ value: saved[e.key] }))
   on('store.set', (_, e) => {
     saved[e.key] = e.value
@@ -524,7 +533,7 @@ const fakeStore = (on: Parameters<Parameters<typeof test>[1]>[1], saved: Record<
   })
 }
 
-const startSession = async ($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1]) => {
+const startSession = async ($: Kit, on: On) => {
   on('command.register', () => ({ value: { command: 'session-dashboard' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -683,4 +692,131 @@ test('a kept session stays past the cutoff until let go, and keeping and hiding 
     expect(await order()).toEqual(['local_a', 'local_b'])
     await ui.unmount()
   }
+})
+
+test('a session only a second copy of the app has is marked, and never opened through a dead link', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  // This app knows Beta and itself. Alpha, as recent, is in the shared index
+  // only; Gamma is older than everything the app lists, so it is not asked
+  // about until it is clicked.
+  let has = new Set(['local_b', 'local_self'])
+  let broken = false
+  const asked: string[] = []
+  const opened: string[] = []
+  const toasts: string[] = []
+  let popped = 0
+  on('mcp.call', (_, e) => {
+    if (e.server === 'ccd_sidebar') return json([])
+    if (e.server === 'ccd_window' && e.tool === 'get_window_layout') {
+      return json({ this_session: { session_id: 'local_self' }, popout_windows: { sessions: [] } })
+    }
+    if (e.server === 'ccd_window') {
+      popped++
+
+      return json({ ok: true })
+    }
+    if (e.tool === 'get_session') {
+      const id = String(e.args.session_id)
+      if (id === 'self') return json(self)
+      asked.push(id)
+      if (broken) return { value: { content: [{ type: 'text', text: 'timed out' }], isError: true } }
+      if (!has.has(id)) {
+        return { value: { content: [{ type: 'text', text: `Session ${id} not found.` }], isError: true } }
+      }
+
+      return json({ ...alpha, sessionId: id })
+    }
+    if (e.tool === 'list_sessions') return json([{ ...beta, lastActivityAt: iso(NOW - 2 * 60 * MIN) }])
+
+    return { value: { content: [], isError: true } }
+  })
+  on('process.run', (_, e) => {
+    if (e.argv[0] === 'sh' || e.argv[0] === 'perl') return runResult(127, '', '')
+    opened.push(String(e.argv[e.argv.length - 1]))
+
+    return runResult(0, '', '')
+  })
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.toast', (_, e) => {
+    toasts.push(String((e as { text?: unknown }).text ?? JSON.stringify(e)))
+
+    return { value: undefined }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const marked = async (id: string) => /\(not in this app\)/.test((await ui.find({ key: id }))?.text ?? '')
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'cutoff-all' })
+  expect(asked).toEqual(['local_a'])
+  expect(await marked('local_a')).toBe(true)
+  expect(await marked('local_b')).toBe(false)
+  expect(await marked('local_c')).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /1 session is not in this app\. A second copy of Claude/ })).toBeDefined()
+
+  // Clicking it says where to look: no dead link, no pop-out.
+  await ui.press({ key: 'local_a' })
+  expect(opened).toEqual([])
+  expect(popped).toBe(0)
+  expect(toasts.join(' ')).toMatch(/Another copy of Claude that is still running probably does/)
+
+  // An older one is found out when clicked, and stays marked on a rescan.
+  await ui.press({ key: 'local_c' })
+  expect(opened).toEqual([])
+  expect(await marked('local_c')).toBe(true)
+  await ui.press({ key: 'refresh' })
+  expect(await marked('local_c')).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /2 sessions are not in this app/ })).toBeDefined()
+
+  // A lookup that fails some other way changes no mark, and hides none.
+  broken = true
+  await ui.press({ key: 'refresh' })
+  expect(await marked('local_a')).toBe(true)
+  broken = false
+
+  // Once this app has them (it was restarted), the marks go and they open.
+  has = new Set(['local_a', 'local_b', 'local_c', 'local_self'])
+  await ui.press({ key: 'refresh' })
+  expect(await marked('local_a')).toBe(false)
+  expect(await marked('local_c')).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /not in this app/ })).toBeUndefined()
+  await ui.press({ key: 'local_a' })
+  expect(opened).toEqual([`${LINK}local_a`])
+
+  // A session the app has is not asked about again by a scan.
+  asked.length = 0
+  await ui.press({ key: 'refresh' })
+  expect(asked).toEqual([])
+  await ui.unmount()
+})
+
+test('a lookup that fails without saying "not found" marks nothing and opens as before', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  const opened: string[] = []
+  on('mcp.call', (_, e) => {
+    if (e.server === 'ccd_sidebar') return json([])
+    if (e.server === 'ccd_window') return json({ this_session: { session_id: 'local_self' }, popout_windows: { sessions: ['local_self'] } })
+    if (e.tool === 'get_session' && e.args.session_id === 'self') return json(self)
+    if (e.tool === 'list_sessions') return json([{ ...beta, lastActivityAt: iso(NOW - 2 * 60 * MIN) }])
+
+    return { value: { content: [{ type: 'text', text: 'timed out' }], isError: true } }
+  })
+  on('process.run', (_, e) => {
+    if (e.argv[0] === 'sh' || e.argv[0] === 'perl') return runResult(127, '', '')
+    opened.push(String(e.argv[e.argv.length - 1]))
+
+    return runResult(0, '', '')
+  })
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.toast', () => ({ value: undefined }))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /not in this app/ })).toBeUndefined()
+  await ui.press({ key: 'local_a' })
+  expect(opened).toEqual([`${LINK}local_a`])
+  await ui.unmount()
 })

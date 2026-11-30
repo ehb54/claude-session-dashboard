@@ -61,6 +61,12 @@ Within [1d] [1w] [1M] [all]  [or type 30m, 6h, 2w, 3M] [Set]
 - **Show archived** adds archived sessions.
 - Your sort, cutoff, and kept and hidden sessions are remembered: a dashboard in any
   session starts with the choices you made last.
+- A session marked **(not in this app)** is in the app's index on disk, but
+  this app says it does not have it. That happens when a second copy of the
+  app is running: both copies share the index, but each opens only the sessions
+  it knows. Clicking the row says so rather than following a link that cannot
+  find the session; look for it in the other copy's window. The mark goes once
+  this app has the session.
 - **Click a row** to open that session in the main window. The first time,
   the dashboard's own session moves into a pop-out window so the list stays
   visible; **Pop out** does that by itself.
@@ -149,6 +155,8 @@ opened.
 - A PR's state is the one the app last recorded, which can lag behind GitHub.
 - A session no lookup returned gets a link built from the shape of the links
   the app did return.
+- A session of a second copy is noticed by the scan when it is as recent as the
+  30 most recent sessions this app lists, and otherwise when you click it.
 
 ## Develop
 
@@ -159,10 +167,10 @@ claude plugin test .
 
 The tests run the pane on the desktop and terminal surfaces against a fake
 app: sorting both ways, the cutoff presets and typed values, the filter, the
-pop-out before the first open, hiding and unhiding, keeping past the cutoff, choices saved and restored
-across sessions, PRs and issues folding, unfolding and opening, the perl,
-grep and in-memory transcript scans, and the fallback when the app's lookups
-fail.
+pop-out before the first open, hiding and unhiding, keeping past the cutoff,
+choices saved and restored across sessions, PRs and issues folding, unfolding and opening, the perl,
+grep and in-memory transcript scans, sessions only a second copy of the app
+has, and the fallback when the app's lookups fail.
 
 ## License
 

@@ -19,6 +19,7 @@ import {
   scanTranscriptText,
   sortRows,
   touchAt,
+  unlistedRecent,
   withinCutoff,
 } from './data'
 import type { IndexRecord, Listed, TranscriptScan } from './data'
@@ -72,7 +73,7 @@ const GREP_SCAN =
 // Change a tag when that value's fields change: it declines what an earlier
 // version stored, which outlives a reload.
 const rowsAtom = atom({ plugin: 'session-dashboard', key: 'rows' } as const, [] as Row[], {
-  shape: 'rows-2',
+  shape: 'rows-3',
 })
 const sortAtom = atom({ plugin: 'session-dashboard', key: 'sort' } as const, 'touch' as SortKey)
 const cutoffAtom = atom({ plugin: 'session-dashboard', key: 'cutoff' } as const, '1d')
@@ -94,6 +95,10 @@ type Mark = { size: number; mtimeMs: number }
 // scan and nothing else.
 const indexCache = new Map<string, Mark & { rec: IndexRecord | null }>()
 const transcriptCache = new Map<string, Mark & TranscriptScan>()
+/** Sessions this app said it has: it keeps them, so they are asked about once. */
+const knownHere = new Set<string>()
+/** Sessions this app said it does not have: asked about again on every scan. */
+const knownElsewhere = new Set<string>()
 let scanning: Promise<void> | null = null
 let scanners: Promise<{ perl: boolean; sh: boolean }> | null = null
 let opener: ((link: string) => string[]) | null = null
@@ -149,8 +154,9 @@ async function callJson(
 async function lookUpSessions(
   $: Engine,
   showArchived: boolean,
-): Promise<{ listed: Map<string, Listed>; selfId: string | null; errors: string[] }> {
+): Promise<{ listed: Map<string, Listed>; recent: Listed[]; selfId: string | null; errors: string[] }> {
   const listed = new Map<string, Listed>()
+  let recent: Listed[] = []
   const errors: string[] = []
   const add = (data: unknown) => {
     for (const one of parseListed(data)) {
@@ -168,7 +174,9 @@ async function lookUpSessions(
     errors.push(message(err))
   }
   try {
-    add(await callJson($, SESSIONS, 'list_sessions', { limit: RECENT, include_archived: showArchived }))
+    const answer = await callJson($, SESSIONS, 'list_sessions', { limit: RECENT, include_archived: showArchived })
+    recent = parseListed(answer)
+    add(answer)
   } catch (err) {
     errors.push(message(err))
   }
@@ -195,7 +203,46 @@ async function lookUpSessions(
     errors.push(message(err))
   }
 
-  return { listed, selfId, errors }
+  return { listed, recent, selfId, errors }
+}
+
+/**
+ * Whether this app says it has no such session. When it does not say (the
+ * lookup failed some other way) the last answer stands.
+ */
+async function isElsewhere($: Engine, id: string): Promise<boolean> {
+  try {
+    await callJson($, SESSIONS, 'get_session', { session_id: id })
+    knownHere.add(id)
+    knownElsewhere.delete(id)
+  } catch (err) {
+    if (/\bsession\b.*\bnot found\b/i.test(message(err))) {
+      knownElsewhere.add(id)
+      knownHere.delete(id)
+    }
+  }
+
+  return knownElsewhere.has(id)
+}
+
+/** Marks the rows this app does not have, asking about the doubtful ones only. */
+async function markElsewhere(
+  $: Engine,
+  rows: readonly Row[],
+  listed: ReadonlyMap<string, Listed>,
+  recent: readonly Listed[],
+): Promise<void> {
+  listed.forEach((_, id) => knownElsewhere.delete(id))
+  const asks = new Set(unlistedRecent(rows, listed, recent).filter(row => !knownHere.has(row.id)))
+  rows.filter(row => knownElsewhere.has(row.id)).forEach(row => asks.add(row))
+  const doubtful = [...asks]
+  for (let i = 0; i < doubtful.length; i += BATCH) {
+    await Promise.all(
+      doubtful.slice(i, i + BATCH).map(async row => {
+        row.isElsewhere = await isElsewhere($, row.id)
+      }),
+    )
+  }
 }
 
 /** Every `local_*.json` record of the app's index: <root>/<account>/<org>/. */
@@ -346,12 +393,13 @@ async function scan($: Engine): Promise<void> {
   try {
     const showArchived = await read($, archivedAtom)
     const where = await places($)
-    const { listed, selfId, errors } = await lookUpSessions($, showArchived)
+    const { listed, recent, selfId, errors } = await lookUpSessions($, showArchived)
     const index = ownRecords(
       where.index === null ? new Map<string, IndexRecord>() : await scanIndex($, where.index),
       selfId,
     )
     const rows = mergeRows({ index, listed, selfId, humanAt: new Map(), showArchived })
+    await markElsewhere($, rows, listed, recent)
     const found = await scanTranscripts($, where.projects, index, rows.map(row => row.id))
     rows.forEach(row => {
       const one = found.get(row.id)
@@ -446,6 +494,19 @@ async function openRef($: Engine, ref: Ref): Promise<void> {
 async function openSession($: Engine, row: Row): Promise<void> {
   if (row.link === null) {
     await $.ui.toast(`No link for "${row.title}": open it from the sidebar.`)
+    return
+  }
+  // The app would only say it cannot find a session it does not have.
+  const elsewhere = !row.isSelf && (await isElsewhere($, row.id))
+  if (elsewhere !== row.isElsewhere) {
+    await update($, rowsAtom, rows =>
+      rows.map(one => (one.id === row.id ? { ...one, isElsewhere: elsewhere } : one)),
+    )
+  }
+  if (elsewhere) {
+    await $.ui.toast(
+      `This app does not have "${row.title}". Another copy of Claude that is still running probably does: look for it in that copy's window.`,
+    )
     return
   }
   // Opening a session replaces what the main window shows: keep the list in
@@ -589,6 +650,7 @@ export const register: Register = on => {
     const expanded = new Set(await read($, expandedAtom))
     const hiddenCount = rows.filter(row => hidden.has(row.id)).length
     const keptCount = rows.filter(row => kept.has(row.id)).length
+    const elsewhereCount = rows.filter(row => row.isElsewhere).length
     const now = await $.clock.now()
     const visible = filterRows(rows, filter).filter(row => showHidden || !hidden.has(row.id))
     const shown = sortRows(withinCutoff(visible, sort, cut.ms, now, kept), sort)
@@ -651,6 +713,11 @@ export const register: Register = on => {
           <Text dimColor>Opening a session first moves this list into its own window, so it stays in view.</Text>
         )}
         {status.error !== null && <Text color="warning">{status.error}</Text>}
+        {elsewhereCount > 0 && (
+          <Text color="warning">
+            {`${elsewhereCount === 1 ? '1 session is' : `${elsewhereCount} sessions are`} not in this app. A second copy of Claude is probably running: open ${elsewhereCount === 1 ? 'it' : 'them'} from that copy's window.`}
+          </Text>
+        )}
         {shown.map(row => {
           const isHidden = hidden.has(row.id)
           const isKept = kept.has(row.id)
@@ -667,7 +734,7 @@ export const register: Register = on => {
           return (
             <Box key={`row-${row.id}`} flexDirection="column">
               <Button key={row.id} plain onPress={() => void openSession($, row)}>
-                {`${row.isRunning ? '● ' : '  '}${row.title}${row.isSelf ? ' (this session)' : ''}${isKept ? ' (kept)' : ''}${row.isArchived ? ' (archived)' : ''}${isHidden ? ' (hidden)' : ''}`}
+                {`${row.isRunning ? '● ' : '  '}${row.title}${row.isSelf ? ' (this session)' : ''}${row.isElsewhere ? ' (not in this app)' : ''}${isKept ? ' (kept)' : ''}${row.isArchived ? ' (archived)' : ''}${isHidden ? ' (hidden)' : ''}`}
               </Button>
               <Box flexDirection="row" columnGap={1}>
                 <Text dimColor wrap="truncate-end">
