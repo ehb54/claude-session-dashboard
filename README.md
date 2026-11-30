@@ -118,7 +118,10 @@ Within [1d] [1w] [1M] [all]  [or type 30m, 6h, 2w, 3M] [Set]
   hidden sessions back, marked "(hidden)", each with **unhide**.
 - **Show archived** adds archived sessions.
 - Your sort, cutoff, and kept and hidden sessions are remembered: a dashboard in any
-  session starts with the choices you made last.
+  session starts with the choices you made last. With dashboards open in several
+  sessions, a session you hide or keep in one shows so in the others at their
+  next scan, and their changes add up; each keeps its own sort and cutoff until
+  you open it again.
 - A session marked **(not in this app)** is in the app's index on disk, but
   this app says it does not have it. That happens when a second copy of the
   app is running: both copies share the index, but each opens only the sessions
@@ -182,6 +185,8 @@ opened.
   Enterprise. An issue a session only listed in passing can show up, usually
   below the ones it worked on, since those are linked more often.
 - A PR's state is the one the app last recorded, which can lag behind GitHub.
+- Nothing locks the saved choices between sessions: two dashboards saving within
+  the same instant can still lose one of the two changes.
 - A session no lookup returned gets a link built from the shape of the links
   the app did return.
 - A session of a second copy is noticed by the scan when it is as recent as the
@@ -250,9 +255,10 @@ claude plugin test .
 The tests run the pane on the desktop and terminal surfaces against a fake
 app: sorting both ways, the cutoff presets and typed values, the filter, the
 pop-out before the first open, hiding and unhiding, keeping past the cutoff,
-choices saved and restored across sessions, PRs and issues folding, unfolding and opening, the perl,
-grep and in-memory transcript scans, sessions only a second copy of the app
-has, and the fallback when the app's lookups fail.
+choices saved and restored across sessions, several dashboards changing them at
+once, PRs and issues folding, unfolding and opening, the perl, grep and
+in-memory transcript scans, sessions only a second copy of the app has, and the
+fallback when the app's lookups fail.
 
 Installed copies are cached by version, so bump `version` in
 [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) for every release,

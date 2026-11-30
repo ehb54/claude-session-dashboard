@@ -842,3 +842,154 @@ test('a lookup that fails without saying "not found" marks nothing and opens as 
   expect(opened).toEqual([`${LINK}local_a`])
   await ui.unmount()
 })
+
+/** The session rows on screen, in order. */
+const shownIds = async (ui: { findAll: (query: { type: string }) => Promise<{ key?: string | null }[]> }) =>
+  (await ui.findAll({ type: 'Button' })).map(one => one.key).filter(key => key?.startsWith('local_'))
+
+test('a change made here leaves what another dashboard saved since', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietApp(on)
+  const saved: Record<string, unknown> = {}
+  fakeStore(on, saved)
+  await startSession($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'cutoff-all' })
+  expect(await shownIds(ui)).toEqual(['local_a', 'local_b', 'local_c'])
+
+  // Another session's dashboard hides Beta; hiding Alpha here keeps that.
+  saved.hidden = ['local_b']
+  await ui.press({ key: 'hide-local_a' })
+  expect(saved.hidden).toEqual(['local_b', 'local_a'])
+  expect(await shownIds(ui)).toEqual(['local_c'])
+
+  // It unhides Alpha and keeps Gamma: the next scan takes that over.
+  saved.hidden = ['local_b']
+  saved.kept = ['local_c']
+  await ui.press({ key: 'refresh' })
+  expect(await shownIds(ui)).toEqual(['local_a', 'local_c'])
+  expect((await ui.find({ key: 'local_c' }))?.text).toMatch(/\(kept\)/)
+
+  // Keeping Alpha here leaves Gamma kept there.
+  await ui.press({ key: 'keep-local_a' })
+  expect(saved.kept).toEqual(['local_c', 'local_a'])
+
+  // It keeps Beta (so Beta is no longer hidden) before Alpha is hidden here.
+  saved.hidden = []
+  saved.kept = ['local_c', 'local_a', 'local_b']
+  await ui.press({ key: 'hide-local_a' })
+  expect(saved.hidden).toEqual(['local_a'])
+  expect(saved.kept).toEqual(['local_c', 'local_b'])
+  expect(await shownIds(ui)).toEqual(['local_b', 'local_c'])
+
+  // It keeps Gamma no more and keeps Alpha: hiding Gamma here changes neither.
+  saved.hidden = []
+  saved.kept = ['local_a']
+  await ui.press({ key: 'hide-local_c' })
+  expect(saved.hidden).toEqual(['local_c'])
+  expect(saved.kept).toEqual(['local_a'])
+
+  // The sort chosen here leaves the cutoff chosen there, and the reverse.
+  saved.prefs = { sort: 'touch', cutoff: '1w' }
+  await ui.press({ key: 'sort' })
+  expect(saved.prefs).toEqual({ sort: 'activity', cutoff: '1w' })
+  saved.prefs = { sort: 'touch', cutoff: '1w' }
+  await ui.press({ key: 'cutoff-1M' })
+  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '1M' })
+  await ui.unmount()
+})
+
+test('opening the dashboard takes over the choices another session saved last', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietApp(on)
+  const saved: Record<string, unknown> = { prefs: { sort: 'touch', cutoff: '1d' } }
+  fakeStore(on, saved)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await startSession($, on)
+
+  saved.prefs = { sort: 'activity', cutoff: '1M' }
+  saved.hidden = ['local_b']
+  await $.command.run({
+    command: 'session-dashboard',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 80 },
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'sort' }))?.props.label).toBe('Sort: last activity')
+  expect((await ui.find({ key: 'cutoff-1M' }))?.props.variant).toBe('primary')
+  expect(await shownIds(ui)).toEqual(['local_a', 'local_c'])
+  await ui.unmount()
+})
+
+test('two changes made at once in one session are both saved', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietApp(on)
+  // A slow store: each read answers what was saved when it was asked.
+  const saved: Record<string, unknown> = {}
+  const slow = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+  on('store.get', async (_, e) => {
+    const value = saved[e.key]
+    await slow()
+
+    return { value }
+  })
+  on('store.set', async (_, e) => {
+    await slow()
+    saved[e.key] = e.value
+
+    return { value: undefined }
+  })
+  await startSession($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'cutoff-all' })
+  await Promise.all([ui.press({ key: 'hide-local_a' }), ui.press({ key: 'hide-local_b' }), ui.press({ key: 'keep-local_c' })])
+  for (let i = 0; i < 2000; i++) await Promise.resolve()
+  expect(saved.hidden).toEqual(['local_a', 'local_b'])
+  expect(saved.kept).toEqual(['local_c'])
+  await ui.unmount()
+})
+
+test('a choice the store would not take still holds here, through a rescan', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietApp(on)
+  const saved: Record<string, unknown> = { hidden: [], kept: [] }
+  let isFull = true
+  on('store.get', (_, e) => ({ value: saved[e.key] }))
+  on('store.set', (_, e) => {
+    if (isFull && e.key === 'hidden') throw new Error('store full')
+    saved[e.key] = e.value
+
+    return { value: undefined }
+  })
+  await startSession($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'cutoff-all' })
+  await ui.press({ key: 'hide-local_a' })
+  // Saving something else meanwhile does not bring Alpha back.
+  await ui.press({ key: 'keep-local_c' })
+  expect(saved.kept).toEqual(['local_c'])
+  await ui.press({ key: 'refresh' })
+  expect(await shownIds(ui)).toEqual(['local_b', 'local_c'])
+  expect(saved.hidden).toEqual([])
+
+  // Once it takes writes again, the next change saves both.
+  isFull = false
+  await ui.press({ key: 'hide-local_b' })
+  expect(saved.hidden).toEqual(['local_a', 'local_b'])
+  await ui.unmount()
+})

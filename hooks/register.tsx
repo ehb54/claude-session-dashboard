@@ -404,6 +404,7 @@ async function scanTranscripts(
 
 async function scan($: Engine): Promise<void> {
   try {
+    await inTurn(() => loadIds($))
     const showArchived = await read($, archivedAtom)
     const where = await places($)
     const { listed, recent, selfId, errors } = await lookUpSessions($, showArchived)
@@ -541,75 +542,111 @@ async function openSession($: Engine, row: Row): Promise<void> {
 const PREFS = 'prefs'
 const HIDDEN = 'hidden'
 const KEPT = 'kept'
+type Which = typeof HIDDEN | typeof KEPT
+
+// The store is one for all sessions, and dashboards may be open in several. So
+// a change reads what is saved now, changes only its own part and writes that
+// back; a session's changes go one at a time.
+let turn: Promise<unknown> = Promise.resolve()
+/** Keys whose last write failed: this session's own values count, not the store's. */
+const unsaved = new Set<string>()
+
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const done = turn.then(work)
+  turn = done.catch(() => undefined)
+
+  return done
+}
+
+/** What is saved under a key now; undefined when nothing is, or it cannot be read or is out of date. */
+async function saved($: Engine, key: string): Promise<unknown> {
+  if (unsaved.has(key)) return undefined
+  try {
+    return await $.store.get(key)
+  } catch {
+    return undefined
+  }
+}
+
+async function save($: Engine, key: string, value: unknown): Promise<void> {
+  try {
+    await $.store.set(key, value)
+    unsaved.delete(key)
+  } catch {
+    // It still holds for this session.
+    unsaved.add(key)
+  }
+}
 
 /** A saved list of session ids, or null when what was saved is not one. */
 const idsOf = (value: unknown): string[] | null =>
   Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : null
 
-const withId = (ids: readonly string[], id: string, add: boolean): string[] =>
-  add ? [...new Set([...ids, id])] : ids.filter(one => one !== id)
+const readIds = ($: Engine, which: Which): Promise<string[]> =>
+  which === HIDDEN ? read($, hiddenAtom) : read($, keptAtom)
 
-async function saveIds($: Engine, key: string, ids: string[]): Promise<void> {
-  try {
-    await $.store.set(key, ids)
-  } catch {
-    // It still holds for this session.
+async function writeIds($: Engine, which: Which, ids: string[]): Promise<void> {
+  if (which === HIDDEN) await update($, hiddenAtom, () => ids)
+  else await update($, keptAtom, () => ids)
+}
+
+/** Takes over the hidden and kept sessions saved last, here or in another dashboard. */
+async function loadIds($: Engine): Promise<void> {
+  for (const which of [HIDDEN, KEPT] as const) {
+    const ids = idsOf(await saved($, which))
+    if (ids !== null) await writeIds($, which, ids)
   }
 }
 
 /** Puts back what the person chose last, in any session: sort, cutoff, hidden and kept sessions. */
 async function loadPrefs($: Engine): Promise<void> {
-  try {
-    const saved = (await $.store.get(PREFS)) as { sort?: unknown; cutoff?: unknown } | undefined
-    const sort = saved?.sort
-    if (sort === 'touch' || sort === 'activity') await update($, sortAtom, () => sort)
-    const cut = typeof saved?.cutoff === 'string' ? parseCutoff(saved.cutoff) : null
-    if (cut !== null) await update($, cutoffAtom, () => cut.spec)
-  } catch {
-    // Nothing saved, or the store is unreadable: the defaults stand.
-  }
-  try {
-    const hidden = idsOf(await $.store.get(HIDDEN))
-    if (hidden !== null) await update($, hiddenAtom, () => hidden)
-  } catch {
-    // Nothing hidden yet.
-  }
-  try {
-    const kept = idsOf(await $.store.get(KEPT))
-    if (kept !== null) await update($, keptAtom, () => kept)
-  } catch {
-    // Nothing kept yet.
-  }
+  const prefs = (await saved($, PREFS)) as { sort?: unknown; cutoff?: unknown } | null | undefined
+  const sort = prefs?.sort
+  if (sort === 'touch' || sort === 'activity') await update($, sortAtom, () => sort)
+  const cut = typeof prefs?.cutoff === 'string' ? parseCutoff(prefs.cutoff) : null
+  if (cut !== null) await update($, cutoffAtom, () => cut.spec)
+  await loadIds($)
+}
+
+/** Adds one session to a saved list, or takes it out, leaving the rest as saved now. */
+async function changeIds($: Engine, which: Which, id: string, add: boolean): Promise<void> {
+  const before = idsOf(await saved($, which)) ?? (await readIds($, which))
+  const has = before.includes(id)
+  const after = has === add ? before : add ? [...before, id] : before.filter(one => one !== id)
+  await writeIds($, which, after)
+  if (has !== add) await save($, which, after)
 }
 
 /** Hides a session from the list, or shows it again, and remembers that. Hiding a kept session lets it go. */
-async function setHidden($: Engine, id: string, hide: boolean): Promise<void> {
-  await update($, hiddenAtom, ids => withId(ids, id, hide))
-  await saveIds($, HIDDEN, await read($, hiddenAtom))
-  if (hide && (await read($, keptAtom)).includes(id)) await setKept($, id, false)
-}
+const setHidden = ($: Engine, id: string, hide: boolean): Promise<void> =>
+  inTurn(async () => {
+    await changeIds($, HIDDEN, id, hide)
+    if (hide) await changeIds($, KEPT, id, false)
+  })
 
 /**
  * Keeps a session in the list whatever the cutoff, until the person lets it
  * go, and remembers that. Keeping a hidden session unhides it.
  */
-async function setKept($: Engine, id: string, keep: boolean): Promise<void> {
-  await update($, keptAtom, ids => withId(ids, id, keep))
-  await saveIds($, KEPT, await read($, keptAtom))
-  if (keep && (await read($, hiddenAtom)).includes(id)) await setHidden($, id, false)
-}
+const setKept = ($: Engine, id: string, keep: boolean): Promise<void> =>
+  inTurn(async () => {
+    await changeIds($, KEPT, id, keep)
+    if (keep) await changeIds($, HIDDEN, id, false)
+  })
 
-async function savePrefs($: Engine): Promise<void> {
-  try {
-    await $.store.set(PREFS, { sort: await read($, sortAtom), cutoff: await read($, cutoffAtom) })
-  } catch {
-    // The choice still holds for this session.
-  }
-}
+/** Remembers the sort or the cutoff just chosen, leaving the other as saved now. */
+const savePrefs = ($: Engine, change: { sort: SortKey } | { cutoff: string }): Promise<void> =>
+  inTurn(async () => {
+    const before = await saved($, PREFS)
+    const own = { sort: await read($, sortAtom), cutoff: await read($, cutoffAtom) }
+    const kept = typeof before === 'object' && before !== null && !Array.isArray(before) ? before : own
+    await save($, PREFS, { ...own, ...kept, ...change })
+  })
 
 async function toggleSort($: Engine): Promise<void> {
-  await update($, sortAtom, now => (now === 'touch' ? 'activity' : 'touch'))
-  await savePrefs($)
+  const sort: SortKey = (await read($, sortAtom)) === 'touch' ? 'activity' : 'touch'
+  await update($, sortAtom, () => sort)
+  await savePrefs($, { sort })
 }
 
 /** Sets the cutoff from a preset or what the person typed. */
@@ -620,7 +657,7 @@ async function setCutoff($: Engine, text: string): Promise<void> {
     return
   }
   await update($, cutoffAtom, () => cut.spec)
-  await savePrefs($)
+  await savePrefs($, { cutoff: cut.spec })
 }
 
 const isOpen = async ($: Engine): Promise<boolean> =>
@@ -632,7 +669,7 @@ export const register: Register = on => {
       name: 'session-dashboard',
       description: 'Open a pane of all sessions, across groups, by your last touch',
     })
-    await loadPrefs($)
+    await inTurn(() => loadPrefs($))
     // Scans run only while the pane is open, so a session without it costs nothing.
     $.clock.every(REFRESH_MS, async () => {
       if (await isOpen($)) await refresh($)
@@ -643,6 +680,8 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'session-dashboard' }, async $ => {
+    // Another session's dashboard may have saved other choices since this one began.
+    await inTurn(() => loadPrefs($))
     await $.ui.open({ id: PANE, title: TITLE })
     void refresh($)
 
