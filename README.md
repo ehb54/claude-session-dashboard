@@ -65,8 +65,9 @@ Within [1d] [1w] [1M] [all]  [or type 30m, 6h, 2w, 3M] [Set]
   this app says it does not have it. That happens when a second copy of the
   app is running: both copies share the index, but each opens only the sessions
   it knows. Clicking the row says so rather than following a link that cannot
-  find the session; look for it in the other copy's window. The mark goes once
-  this app has the session.
+  find the session; look for it in the other copy's window. The warning line
+  says how many copies are running (on macOS); closing a copy's window does not
+  quit it. The mark goes once this app has the session.
 - **Click a row** to open that session in the main window. The first time,
   the dashboard's own session moves into a pop-out window so the list stays
   visible; **Pop out** does that by itself.
@@ -118,6 +119,8 @@ reads:
   running state), this session's own details, and the window layout. It asks
   for these in small pieces, since a list of hundreds of sessions is too large
   to come back through one call.
+- **The list of running programs** (`ps`, macOS), only to count the copies of
+  the app, and only while a session is marked **(not in this app)**.
 - **The app's session index**, one small JSON file per session, for the full
   list, when you last opened each session, the pull requests the app linked
   to it, and which transcript it writes:

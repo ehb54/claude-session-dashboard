@@ -46,6 +46,8 @@ export type Status = {
   error: string | null
   /** Whether this session shows in a pop-out window of its own; null when unknown. */
   poppedOut: boolean | null
+  /** How many copies of the app are running; null when unknown or not looked up. */
+  copies: number | null
 }
 
 declare module 'claude-code' {

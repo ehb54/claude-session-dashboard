@@ -6,6 +6,7 @@ import {
   CUTOFF_PRESETS,
   HUMAN_MARKER,
   ago,
+  countCopies,
   filterRows,
   issueRefs,
   mergeRows,
@@ -20,6 +21,7 @@ import {
   sortRows,
   touchAt,
   unlistedRecent,
+  whereElse,
   withinCutoff,
 } from './data'
 import type { IndexRecord, Listed, TranscriptScan } from './data'
@@ -85,8 +87,8 @@ const expandedAtom = atom({ plugin: 'session-dashboard', key: 'expanded' } as co
 const filterAtom = atom({ plugin: 'session-dashboard', key: 'filter' } as const, '')
 const statusAtom = atom(
   { plugin: 'session-dashboard', key: 'status' } as const,
-  { updatedAt: null, error: null, poppedOut: null } as Status,
-  { shape: 'status-2' },
+  { updatedAt: null, error: null, poppedOut: null, copies: null } as Status,
+  { shape: 'status-3' },
 )
 
 type Mark = { size: number; mtimeMs: number }
@@ -223,6 +225,17 @@ async function isElsewhere($: Engine, id: string): Promise<boolean> {
   }
 
   return knownElsewhere.has(id)
+}
+
+/** How many copies of the app are running, where `ps` can say (macOS). */
+async function copiesRunning($: Engine): Promise<number | null> {
+  try {
+    const run = await $.process.run(['ps', '-axo', 'comm='], { timeoutMs: 5000 })
+
+    return run.exitCode === 0 ? countCopies(run.stdout) : null
+  } catch {
+    return null
+  }
 }
 
 /** Marks the rows this app does not have, asking about the doubtful ones only. */
@@ -415,11 +428,13 @@ async function scan($: Engine): Promise<void> {
     }
     const now = await $.clock.now()
     const poppedOut = await isPoppedOut($)
+    const copies = rows.some(row => row.isElsewhere) ? await copiesRunning($) : null
     await update($, rowsAtom, () => rows)
     await update($, statusAtom, () => ({
       updatedAt: now,
       error: notes.length > 0 ? notes.join(' ') : null,
       poppedOut,
+      copies,
     }))
   } catch (err) {
     await update($, statusAtom, status => ({ ...status, error: `Scan failed: ${message(err)}` }))
@@ -504,9 +519,9 @@ async function openSession($: Engine, row: Row): Promise<void> {
     )
   }
   if (elsewhere) {
-    await $.ui.toast(
-      `This app does not have "${row.title}". Another copy of Claude that is still running probably does: look for it in that copy's window.`,
-    )
+    const copies = await copiesRunning($)
+    await update($, statusAtom, status => ({ ...status, copies }))
+    await $.ui.toast(`This app does not have "${row.title}". ${whereElse(copies)}`)
     return
   }
   // Opening a session replaces what the main window shows: keep the list in
@@ -715,7 +730,7 @@ export const register: Register = on => {
         {status.error !== null && <Text color="warning">{status.error}</Text>}
         {elsewhereCount > 0 && (
           <Text color="warning">
-            {`${elsewhereCount === 1 ? '1 session is' : `${elsewhereCount} sessions are`} not in this app. A second copy of Claude is probably running: open ${elsewhereCount === 1 ? 'it' : 'them'} from that copy's window.`}
+            {`${elsewhereCount === 1 ? '1 session is' : `${elsewhereCount} sessions are`} not in this app. ${whereElse(status.copies)}`}
           </Text>
         )}
         {shown.map(row => {

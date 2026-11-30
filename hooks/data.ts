@@ -343,6 +343,21 @@ export function unlistedRecent(
   )
 }
 
+/** How many copies of the app `ps -axo comm=` shows (macOS); null when it shows none. */
+export function countCopies(out: string): number | null {
+  const n = out.split('\n').filter(line => /\/Claude\.app\/Contents\/MacOS\/Claude$/.test(line.trim())).length
+
+  return n === 0 ? null : n
+}
+
+/** Where to look for sessions this app does not have. */
+export function whereElse(copies: number | null): string {
+  if (copies === null) return 'Another copy of Claude is probably running: look in its window.'
+  if (copies === 1) return 'No other copy of Claude is running now: quitting and reopening Claude may bring it back.'
+
+  return `${copies} copies of Claude are running (closing a window does not quit one): look in another copy's window.`
+}
+
 /** The time a row is sorted and cut off by. */
 export const timeFor = (row: Row, key: SortKey): number | null =>
   key === 'touch' ? touchAt(row) : row.activityAt

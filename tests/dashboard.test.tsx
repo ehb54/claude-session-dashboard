@@ -3,6 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import {
   HUMAN_MARKER,
   ago,
+  countCopies,
   countIssues,
   issueRefs,
   lastHumanAt,
@@ -12,6 +13,7 @@ import {
   parseScanOutput,
   projectSlug,
   refLabels,
+  whereElse,
 } from '../hooks/data'
 
 type Body = Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>
@@ -414,6 +416,16 @@ test('helpers', async () => {
   expect(out.at).toBe(NOW)
   expect([...out.issues]).toEqual([[`${GH}/a/issues/3`, 2], [`${GH}/a/issues/4`, 1]])
   expect(parseScanOutput('')).toEqual({ at: null, issues: new Map() })
+
+  const app = '/Applications/Claude.app/Contents/MacOS/Claude'
+  const helper = '/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper'
+  const cli = '/h/Library/Application Support/Claude/claude-code/2/x/claude.app/Contents/MacOS/claude'
+  expect(countCopies([app, helper, cli, app].join('\n'))).toBe(2)
+  expect(countCopies([app, helper, cli].join('\n'))).toBe(1)
+  expect(countCopies('/usr/lib/claude/claude')).toBe(null)
+  expect(whereElse(2)).toMatch(/^2 copies of Claude are running \(closing a window does not quit one\)/)
+  expect(whereElse(1)).toMatch(/^No other copy of Claude is running now/)
+  expect(whereElse(null)).toMatch(/probably running/)
 })
 
 /** Answers the lookups of the first test's app: groups, the window, the sessions. */
@@ -707,6 +719,7 @@ test('a session only a second copy of the app has is marked, and never opened th
   const opened: string[] = []
   const toasts: string[] = []
   let popped = 0
+  let copies = 2
   on('mcp.call', (_, e) => {
     if (e.server === 'ccd_sidebar') return json([])
     if (e.server === 'ccd_window' && e.tool === 'get_window_layout') {
@@ -734,6 +747,9 @@ test('a session only a second copy of the app has is marked, and never opened th
   })
   on('process.run', (_, e) => {
     if (e.argv[0] === 'sh' || e.argv[0] === 'perl') return runResult(127, '', '')
+    if (e.argv[0] === 'ps') {
+      return runResult(0, '/Applications/Claude.app/Contents/MacOS/Claude\n'.repeat(copies))
+    }
     opened.push(String(e.argv[e.argv.length - 1]))
 
     return runResult(0, '', '')
@@ -753,13 +769,14 @@ test('a session only a second copy of the app has is marked, and never opened th
   expect(await marked('local_a')).toBe(true)
   expect(await marked('local_b')).toBe(false)
   expect(await marked('local_c')).toBe(false)
-  expect(await ui.find({ type: 'Text', text: /1 session is not in this app\. A second copy of Claude/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 session is not in this app\. 2 copies of Claude are running/ })).toBeDefined()
 
   // Clicking it says where to look: no dead link, no pop-out.
   await ui.press({ key: 'local_a' })
   expect(opened).toEqual([])
   expect(popped).toBe(0)
-  expect(toasts.join(' ')).toMatch(/Another copy of Claude that is still running probably does/)
+  expect(toasts.join(' ')).toMatch(/does not have "Alpha task"|does not have "local_a"/)
+  expect(toasts.join(' ')).toMatch(/2 copies of Claude are running/)
 
   // An older one is found out when clicked, and stays marked on a rescan.
   await ui.press({ key: 'local_c' })
@@ -768,6 +785,11 @@ test('a session only a second copy of the app has is marked, and never opened th
   await ui.press({ key: 'refresh' })
   expect(await marked('local_c')).toBe(true)
   expect(await ui.find({ type: 'Text', text: /2 sessions are not in this app/ })).toBeDefined()
+
+  // Once the other copy is gone, it says so instead.
+  copies = 1
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /2 sessions are not in this app\. No other copy of Claude is running now/ })).toBeDefined()
 
   // A lookup that fails some other way changes no mark, and hides none.
   broken = true
