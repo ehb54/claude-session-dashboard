@@ -5,6 +5,7 @@ import {
   ago,
   countCopies,
   countIssues,
+  isClosedByHand,
   issueRefs,
   lastHumanAt,
   linkPrefix,
@@ -426,6 +427,12 @@ test('helpers', async () => {
   expect(whereElse(2)).toMatch(/^2 copies of Claude are running \(closing a window does not quit one\)/)
   expect(whereElse(1)).toMatch(/^No other copy of Claude is running now/)
   expect(whereElse(null)).toMatch(/probably running/)
+
+  const close = (id: string, kind: string) => isClosedByHand({ id, origin: { kind } }, 'session-dashboard')
+  expect(close('session-dashboard', 'person')).toBe(true)
+  expect(close('session-dashboard', 'plugin')).toBe(false)
+  expect(close('session-dashboard', 'unload')).toBe(false)
+  expect(close('other', 'person')).toBe(false)
 })
 
 /** Answers the lookups of the first test's app: groups, the window, the sessions. */
@@ -574,11 +581,11 @@ test('the sort, cutoff and hidden and kept sessions chosen last come back in a n
 
   // Each change is saved at once.
   await ui.press({ key: 'sort' })
-  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '3d' })
+  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '3d', onlyKept: false })
   await ui.press({ key: 'cutoff-1w' })
-  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '1w' })
+  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '1w', onlyKept: false })
   await ui.input({ key: 'cutoff', text: '90m' })
-  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '90m' })
+  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '90m', onlyKept: false })
   await ui.unmount()
 })
 
@@ -895,10 +902,10 @@ test('a change made here leaves what another dashboard saved since', async ($, o
   // The sort chosen here leaves the cutoff chosen there, and the reverse.
   saved.prefs = { sort: 'touch', cutoff: '1w' }
   await ui.press({ key: 'sort' })
-  expect(saved.prefs).toEqual({ sort: 'activity', cutoff: '1w' })
+  expect(saved.prefs).toEqual({ sort: 'activity', cutoff: '1w', onlyKept: false })
   saved.prefs = { sort: 'touch', cutoff: '1w' }
   await ui.press({ key: 'cutoff-1M' })
-  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '1M' })
+  expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '1M', onlyKept: false })
   await ui.unmount()
 })
 
@@ -992,4 +999,200 @@ test('a choice the store would not take still holds here, through a rescan', asy
   await ui.press({ key: 'hide-local_b' })
   expect(saved.hidden).toEqual(['local_a', 'local_b'])
   await ui.unmount()
+})
+
+test('Only kept lists the kept sessions alone, whatever the cutoff, and is remembered', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietApp(on)
+  const saved: Record<string, unknown> = { kept: ['local_b', 'local_c'], hidden: ['local_a'] }
+  fakeStore(on, saved)
+  await startSession($, on)
+
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'refresh' })
+    expect(await shownIds(ui)).toEqual(['local_b', 'local_c'])
+    await ui.press({ key: 'show-hidden' })
+    expect(await shownIds(ui)).toEqual(['local_a', 'local_b', 'local_c'])
+    const button = async () => await ui.find({ key: 'only-kept' })
+    expect((await button())?.props.label).toBe('Only kept (2)')
+    expect((await button())?.props.variant).toBe('secondary')
+
+    // Kept alone: Gamma though 5 days old, and not Alpha though it is shown otherwise.
+    await ui.press({ key: 'only-kept' })
+    expect(await shownIds(ui)).toEqual(['local_b', 'local_c'])
+    expect((await button())?.props.variant).toBe('primary')
+    expect((await ui.find({ key: 'cutoff-1d' }))?.props.variant).toBe('secondary')
+    expect(await ui.find({ type: 'Text', text: /^2 of 3 sessions · only kept · 1 hidden · scanned/ })).toBeDefined()
+    expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '1d', onlyKept: true })
+
+    // The sort and the filter still apply.
+    await ui.press({ key: 'sort' })
+    expect(await shownIds(ui)).toEqual(['local_b', 'local_c'])
+    await ui.press({ key: 'sort' })
+    await ui.input({ key: 'filter', text: 'gamma' })
+    expect(await shownIds(ui)).toEqual(['local_c'])
+    await ui.input({ key: 'filter', text: 'nothing like it' })
+    expect(await ui.find({ type: 'Text', text: /No kept session matches the filter/ })).toBeDefined()
+    await ui.input({ key: 'filter', text: '' })
+
+    // Letting one go takes it off; with none left it says what to do.
+    await ui.press({ key: 'keep-local_c' })
+    expect(await shownIds(ui)).toEqual(['local_b'])
+    await ui.press({ key: 'keep-local_b' })
+    expect(await shownIds(ui)).toEqual([])
+    expect(await ui.find({ type: 'Text', text: /No kept sessions: press Only kept to see all again/ })).toBeDefined()
+
+    // Pressed again, all come back as before.
+    await ui.press({ key: 'only-kept' })
+    expect(await shownIds(ui)).toEqual(['local_a', 'local_b'])
+    expect((saved.prefs as { onlyKept?: unknown }).onlyKept).toBe(false)
+
+    // A cutoff ends the view too.
+    await ui.press({ key: 'only-kept' })
+    expect(await shownIds(ui)).toEqual([])
+    await ui.press({ key: 'cutoff-1d' })
+    expect(await shownIds(ui)).toEqual(['local_a', 'local_b'])
+    expect(saved.prefs).toEqual({ sort: 'touch', cutoff: '1d', onlyKept: false })
+
+    await ui.press({ key: 'cutoff-all' })
+    await ui.press({ key: 'keep-local_b' })
+    await ui.press({ key: 'keep-local_c' })
+    await ui.press({ key: 'hide-local_a' })
+    await ui.press({ key: 'cutoff-1d' })
+    await ui.press({ key: 'show-hidden' })
+    saved.hidden = ['local_a']
+    await ui.unmount()
+  }
+})
+
+test('a new session starts in the Only kept view when it was chosen last', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietApp(on)
+  fakeStore(on, { kept: ['local_c'], prefs: { sort: 'touch', cutoff: '1d', onlyKept: true } })
+  await startSession($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await shownIds(ui)).toEqual(['local_c'])
+  await ui.unmount()
+})
+
+/** A window that keeps the open panes, as the app does; what it was asked is recorded. */
+const fakePanes = (on: On, sessionId: string | null, already: string[] = []) => {
+  const open = new Set(already)
+  const asked: string[] = []
+  on('session.id', () => {
+    if (sessionId === null) throw new Error('no id')
+
+    return { value: sessionId }
+  })
+  on('ui.panes', () => ({
+    value: [...open].map(id => ({ id, title: id, isShown: true, isFocused: false, isPlaced: true })),
+  }))
+  on('ui.open', (_, e) => {
+    asked.push(e.id)
+    open.add(e.id)
+
+    return { value: { isPlaced: true } }
+  })
+
+  return { asked }
+}
+
+/** `quietApp` without its own panes. */
+const quietLookups = (on: On) => {
+  on('mcp.call', () => ({ value: { content: [{ type: 'text', text: '[]' }], isError: false } }))
+  on('process.run', () => runResult(127, '', ''))
+  on('ui.toast', () => ({ value: undefined }))
+}
+
+const runCommand = ($: Kit) =>
+  $.command.run({
+    command: 'session-dashboard',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 80 },
+  })
+
+test('a session that showed the dashboard opens it again when it starts, and scans', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietLookups(on)
+  const panes = fakePanes(on, 'S1')
+  fakeStore(on, { openIn: ['S0', 'S1'] })
+  await startSession($, on)
+  expect(panes.asked).toEqual(['session-dashboard'])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await shownIds(ui)).toEqual(['local_a', 'local_b'])
+  await ui.unmount()
+})
+
+test('a session that did not show it, or where nothing is saved, opens nothing', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietLookups(on)
+  const panes = fakePanes(on, 'S2')
+  fakeStore(on, { openIn: ['S0', 'S1'] })
+  await startSession($, on)
+  expect(panes.asked).toEqual([])
+})
+
+test('the command marks the session once, leaving the marks of others', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietLookups(on)
+  const panes = fakePanes(on, 'S1')
+  const saved: Record<string, unknown> = { openIn: ['S0'] }
+  fakeStore(on, saved)
+  await startSession($, on)
+  expect(panes.asked).toEqual([])
+  await runCommand($)
+  expect(panes.asked).toEqual(['session-dashboard'])
+  expect(saved.openIn).toEqual(['S0', 'S1'])
+  saved.openIn = ['S0', 'S1', 'S9']
+  await runCommand($)
+  expect(saved.openIn).toEqual(['S0', 'S1', 'S9'])
+
+  // The latest 50 are remembered.
+  saved.openIn = Array.from({ length: 50 }, (_, i) => `T${i}`)
+  await runCommand($)
+  expect((saved.openIn as string[]).length).toBe(50)
+  expect((saved.openIn as string[])[0]).toBe('T1')
+  expect((saved.openIn as string[])[49]).toBe('S1')
+})
+
+test('a session whose id cannot be read still opens the dashboard by command', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietLookups(on)
+  const panes = fakePanes(on, null)
+  const saved: Record<string, unknown> = { openIn: ['S1'] }
+  fakeStore(on, saved)
+  await startSession($, on)
+  expect(panes.asked).toEqual([])
+  await runCommand($)
+  expect(panes.asked).toEqual(['session-dashboard'])
+  expect(saved.openIn).toEqual(['S1'])
+})
+
+test('a reload that finds the dashboard open marks the session, and leaves the pane alone', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME })
+  fakeFiles(on)
+  quietLookups(on)
+  const panes = fakePanes(on, 'S1', ['session-dashboard'])
+  const saved: Record<string, unknown> = {}
+  fakeStore(on, saved)
+  await startSession($, on)
+  expect(saved.openIn).toEqual(['S1'])
+  expect(panes.asked).toEqual([])
 })

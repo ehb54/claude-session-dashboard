@@ -64,6 +64,8 @@ declare module 'claude-code' {
       showHidden: boolean
       /** Ids of the sessions the person keeps in the list whatever the cutoff. */
       kept: string[]
+      /** Whether the list is the kept sessions alone. */
+      onlyKept: boolean
       /** Ids of the rows showing all their pull requests and issues. */
       expanded: string[]
       filter: string

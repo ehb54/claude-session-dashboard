@@ -8,6 +8,7 @@ import {
   ago,
   countCopies,
   filterRows,
+  isClosedByHand,
   issueRefs,
   mergeRows,
   ownRecords,
@@ -83,6 +84,7 @@ const archivedAtom = atom({ plugin: 'session-dashboard', key: 'archived' } as co
 const hiddenAtom = atom({ plugin: 'session-dashboard', key: 'hidden' } as const, [] as string[])
 const showHiddenAtom = atom({ plugin: 'session-dashboard', key: 'showHidden' } as const, false)
 const keptAtom = atom({ plugin: 'session-dashboard', key: 'kept' } as const, [] as string[])
+const onlyKeptAtom = atom({ plugin: 'session-dashboard', key: 'onlyKept' } as const, false)
 const expandedAtom = atom({ plugin: 'session-dashboard', key: 'expanded' } as const, [] as string[])
 const filterAtom = atom({ plugin: 'session-dashboard', key: 'filter' } as const, '')
 const statusAtom = atom(
@@ -444,9 +446,12 @@ async function scan($: Engine): Promise<void> {
 
 /** One scan at a time; a call during a scan joins it. */
 function refresh($: Engine): Promise<void> {
-  scanning ??= scan($).finally(() => {
-    scanning = null
-  })
+  // A scan notes its own failures; one cut off by a reload has nowhere to note it.
+  scanning ??= scan($)
+    .catch(() => undefined)
+    .finally(() => {
+      scanning = null
+    })
 
   return scanning
 }
@@ -538,10 +543,16 @@ async function openSession($: Engine, row: Row): Promise<void> {
   }
 }
 
-/** Store keys, kept across sessions: the sort and cutoff chosen, the sessions hidden and kept. */
+/**
+ * Store keys, kept across sessions: the sort, cutoff and view chosen, the
+ * sessions hidden and kept, and the sessions that show the dashboard.
+ */
 const PREFS = 'prefs'
 const HIDDEN = 'hidden'
 const KEPT = 'kept'
+const OPEN_IN = 'openIn'
+/** How many sessions showing the dashboard are remembered, the latest. */
+const OPEN_IN_LIMIT = 50
 type Which = typeof HIDDEN | typeof KEPT
 
 // The store is one for all sessions, and dashboards may be open in several. So
@@ -600,11 +611,16 @@ async function loadIds($: Engine): Promise<void> {
 
 /** Puts back what the person chose last, in any session: sort, cutoff, hidden and kept sessions. */
 async function loadPrefs($: Engine): Promise<void> {
-  const prefs = (await saved($, PREFS)) as { sort?: unknown; cutoff?: unknown } | null | undefined
+  const prefs = (await saved($, PREFS)) as
+    | { sort?: unknown; cutoff?: unknown; onlyKept?: unknown }
+    | null
+    | undefined
   const sort = prefs?.sort
   if (sort === 'touch' || sort === 'activity') await update($, sortAtom, () => sort)
   const cut = typeof prefs?.cutoff === 'string' ? parseCutoff(prefs.cutoff) : null
   if (cut !== null) await update($, cutoffAtom, () => cut.spec)
+  const onlyKept = prefs?.onlyKept
+  if (typeof onlyKept === 'boolean') await update($, onlyKeptAtom, () => onlyKept)
   await loadIds($)
 }
 
@@ -634,11 +650,18 @@ const setKept = ($: Engine, id: string, keep: boolean): Promise<void> =>
     if (keep) await changeIds($, HIDDEN, id, false)
   })
 
-/** Remembers the sort or the cutoff just chosen, leaving the other as saved now. */
-const savePrefs = ($: Engine, change: { sort: SortKey } | { cutoff: string }): Promise<void> =>
+/** Remembers the sort, cutoff or view just chosen, leaving the others as saved now. */
+const savePrefs = (
+  $: Engine,
+  change: { sort: SortKey } | { cutoff: string; onlyKept: boolean } | { onlyKept: boolean },
+): Promise<void> =>
   inTurn(async () => {
     const before = await saved($, PREFS)
-    const own = { sort: await read($, sortAtom), cutoff: await read($, cutoffAtom) }
+    const own = {
+      sort: await read($, sortAtom),
+      cutoff: await read($, cutoffAtom),
+      onlyKept: await read($, onlyKeptAtom),
+    }
     const kept = typeof before === 'object' && before !== null && !Array.isArray(before) ? before : own
     await save($, PREFS, { ...own, ...kept, ...change })
   })
@@ -649,7 +672,14 @@ async function toggleSort($: Engine): Promise<void> {
   await savePrefs($, { sort })
 }
 
-/** Sets the cutoff from a preset or what the person typed. */
+/** Shows the kept sessions alone, or all again. */
+async function toggleOnlyKept($: Engine): Promise<void> {
+  const onlyKept = !(await read($, onlyKeptAtom))
+  await update($, onlyKeptAtom, () => onlyKept)
+  await savePrefs($, { onlyKept })
+}
+
+/** Sets the cutoff from a preset or what the person typed, and lists by it. */
 async function setCutoff($: Engine, text: string): Promise<void> {
   const cut = parseCutoff(text)
   if (cut === null) {
@@ -657,11 +687,37 @@ async function setCutoff($: Engine, text: string): Promise<void> {
     return
   }
   await update($, cutoffAtom, () => cut.spec)
-  await savePrefs($, { cutoff: cut.spec })
+  // A cutoff says how far back to list, so it ends the view of the kept alone.
+  await update($, onlyKeptAtom, () => false)
+  await savePrefs($, { cutoff: cut.spec, onlyKept: false })
 }
 
 const isOpen = async ($: Engine): Promise<boolean> =>
   (await $.ui.panes()).some(pane => pane.id === PANE)
+
+/** Remembers whether this session shows the dashboard, for when it starts again. */
+const setOpenHere = ($: Engine, isOpenHere: boolean): Promise<void> =>
+  inTurn(async () => {
+    try {
+      const id = await $.session.id()
+      const before = idsOf(await saved($, OPEN_IN)) ?? []
+      if (before.includes(id) === isOpenHere) return
+      const others = before.filter(one => one !== id)
+      await save($, OPEN_IN, (isOpenHere ? [...others, id] : others).slice(-OPEN_IN_LIMIT))
+    } catch {
+      // The session's id is unknown: it is not reopened by itself.
+    }
+  })
+
+/** Opens the dashboard again where this session showed it when it last ended. */
+async function reopen($: Engine): Promise<void> {
+  try {
+    const ids = idsOf(await saved($, OPEN_IN)) ?? []
+    if (ids.includes(await $.session.id())) await $.ui.open({ id: PANE, title: TITLE })
+  } catch {
+    // Not reopened: the command still opens it.
+  }
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -670,6 +726,9 @@ export const register: Register = on => {
       description: 'Open a pane of all sessions, across groups, by your last touch',
     })
     await inTurn(() => loadPrefs($))
+    // Only a reload finds it open: opened before this version, it is not marked yet.
+    if (await isOpen($)) await setOpenHere($, true)
+    else await reopen($)
     // Scans run only while the pane is open, so a session without it costs nothing.
     $.clock.every(REFRESH_MS, async () => {
       if (await isOpen($)) await refresh($)
@@ -679,10 +738,19 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Closed by the person: it stays closed when the session starts again.
+  on('ui.close', async ($, e, next) => {
+    const result = await next(e)
+    if (isClosedByHand(e, PANE) && !(await isOpen($))) await setOpenHere($, false)
+
+    return result
+  })
+
   on('command.run', { command: 'session-dashboard' }, async $ => {
     // Another session's dashboard may have saved other choices since this one began.
     await inTurn(() => loadPrefs($))
     await $.ui.open({ id: PANE, title: TITLE })
+    await setOpenHere($, true)
     void refresh($)
 
     return { text: 'Session dashboard opened.' }
@@ -701,18 +769,21 @@ export const register: Register = on => {
     // Keeping and hiding exclude each other; should both be saved, keeping wins.
     const hidden = new Set((await read($, hiddenAtom)).filter(id => !kept.has(id)))
     const showHidden = await read($, showHiddenAtom)
+    const onlyKept = await read($, onlyKeptAtom)
     const expanded = new Set(await read($, expandedAtom))
     const hiddenCount = rows.filter(row => hidden.has(row.id)).length
     const keptCount = rows.filter(row => kept.has(row.id)).length
     const elsewhereCount = rows.filter(row => row.isElsewhere).length
     const now = await $.clock.now()
-    const visible = filterRows(rows, filter).filter(row => showHidden || !hidden.has(row.id))
+    const visible = filterRows(rows, filter).filter(row =>
+      onlyKept ? kept.has(row.id) : showHidden || !hidden.has(row.id),
+    )
     const shown = sortRows(withinCutoff(visible, sort, cut.ms, now, kept), sort)
     const age = status.updatedAt === null ? null : ago(status.updatedAt, now)
     const head =
       age === null
         ? 'Scanning sessions…'
-        : `${shown.length} of ${rows.length} sessions${cut.ms === null ? '' : ` within ${cut.label}`}${keptCount > 0 ? ` · ${keptCount} kept` : ''}${hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ''} · scanned ${age === 'now' ? 'just now' : `${age} ago`} · ● running`
+        : `${shown.length} of ${rows.length} sessions${onlyKept ? ' · only kept' : `${cut.ms === null ? '' : ` within ${cut.label}`}${keptCount > 0 ? ` · ${keptCount} kept` : ''}`}${hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ''} · scanned ${age === 'now' ? 'just now' : `${age} ago`} · ● running`
 
     return (
       <Box flexDirection="column">
@@ -732,6 +803,12 @@ export const register: Register = on => {
             label={showHidden ? 'Hide hidden' : `Show hidden (${hiddenCount})`}
             onPress={() => void update($, showHiddenAtom, now => !now)}
           />
+          <Button
+            key="only-kept"
+            label={`Only kept (${keptCount})`}
+            variant={onlyKept ? 'primary' : 'secondary'}
+            onPress={() => void toggleOnlyKept($)}
+          />
           <Button key="refresh" label="Refresh" onPress={() => void refresh($)} />
           {status.poppedOut !== true && (
             <Button key="popout" label="Pop out" onPress={() => void popOut($)} />
@@ -743,7 +820,7 @@ export const register: Register = on => {
             <Button
               key={`cutoff-${preset}`}
               label={preset}
-              variant={cut.spec === preset ? 'primary' : 'secondary'}
+              variant={cut.spec === preset && !onlyKept ? 'primary' : 'secondary'}
               onPress={() => void setCutoff($, preset)}
             />
           ))}
@@ -770,6 +847,13 @@ export const register: Register = on => {
         {elsewhereCount > 0 && (
           <Text color="warning">
             {`${elsewhereCount === 1 ? '1 session is' : `${elsewhereCount} sessions are`} not in this app. ${whereElse(status.copies)}`}
+          </Text>
+        )}
+        {onlyKept && shown.length === 0 && age !== null && (
+          <Text dimColor>
+            {keptCount === 0
+              ? 'No kept sessions: press Only kept to see all again, then keep on a row.'
+              : 'No kept session matches the filter.'}
           </Text>
         )}
         {shown.map(row => {

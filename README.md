@@ -66,13 +66,14 @@ In the session you want to keep as your dashboard, type:
 /session-dashboard
 ```
 
-The pane opens beside the conversation. A session that never runs the command
-never opens the pane and never scans.
+The pane opens beside the conversation, and opens again by itself when that
+session starts again, after a restart of the app for example, until you close
+it. A session that never runs the command never opens the pane and never scans.
 
 ## What the pane shows
 
 ```
-[Sort: your last touch] [Show archived] [Show hidden (2)] [Refresh] [Pop out]
+[Sort: your last touch] [Show archived] [Show hidden (2)] [Only kept (1)] [Refresh] [Pop out]
 Within [1d] [1w] [1M] [all]  [or type 30m, 6h, 2w, 3M] [Set]
 [Filter by title, group, PR or issue]
 13 of 275 sessions within 1 day · 1 kept · 2 hidden · scanned just now · ● running
@@ -114,14 +115,17 @@ Within [1d] [1w] [1M] [all]  [or type 30m, 6h, 2w, 3M] [Set]
   "(kept)", in its place in the sort, until you press **unkeep**. The filter
   and **Show archived** still apply to it. Hiding a kept session lets it go;
   keeping a hidden one unhides it.
+- **Only kept (N)** lists the kept sessions alone, whatever the cutoff. Press it
+  again, or pick a cutoff, to list the rest again. The sort, the filter and
+  **Show archived** still apply.
 - **hide** on a row takes that session off the list. **Show hidden (N)** brings
   hidden sessions back, marked "(hidden)", each with **unhide**.
 - **Show archived** adds archived sessions.
-- Your sort, cutoff, and kept and hidden sessions are remembered: a dashboard in any
-  session starts with the choices you made last. With dashboards open in several
-  sessions, a session you hide or keep in one shows so in the others at their
-  next scan, and their changes add up; each keeps its own sort and cutoff until
-  you open it again.
+- Your sort, cutoff, **Only kept** choice, and kept and hidden sessions are
+  remembered: a dashboard in any session starts with the choices you made last.
+  With dashboards open in several sessions, a session you hide or keep in one
+  shows so in the others at their next scan, and their changes add up; each
+  keeps its own sort, cutoff and **Only kept** choice until you open it again.
 - A session marked **(not in this app)** is in the app's index on disk, but
   this app says it does not have it. That happens when a second copy of the
   app is running: both copies share the index, but each opens only the sessions
@@ -139,7 +143,8 @@ closed. Only files that changed since the last scan are read again.
 ## What it reads
 
 Everything stays on your machine. The only thing the mod writes is its own
-small store in Claude Code (your sort, cutoff, and kept and hidden session ids). It
+small store in Claude Code (your sort, cutoff and **Only kept** choice, and the
+ids of kept and hidden sessions and of those that show the dashboard). It
 reads:
 
 - **The desktop app's own session tools** (the `ccd_session_mgmt`,
@@ -252,13 +257,14 @@ claude plugin validate .
 claude plugin test .
 ```
 
-The tests run the pane on the desktop and terminal surfaces against a fake
-app: sorting both ways, the cutoff presets and typed values, the filter, the
-pop-out before the first open, hiding and unhiding, keeping past the cutoff,
-choices saved and restored across sessions, several dashboards changing them at
-once, PRs and issues folding, unfolding and opening, the perl, grep and
-in-memory transcript scans, sessions only a second copy of the app has, and the
-fallback when the app's lookups fail.
+The tests run the pane on the desktop and terminal surfaces against a fake app:
+sorting both ways, the cutoff presets and typed values, the filter, the pop-out
+before the first open, hiding and unhiding, keeping past the cutoff, the kept
+alone, opening again when a session restarts, choices saved and restored across
+sessions, several dashboards changing them at once, PRs and issues folding,
+unfolding and opening, the perl, grep and in-memory transcript scans, sessions
+only a second copy of the app has, and the fallback when the app's lookups
+fail.
 
 Installed copies are cached by version, so bump `version` in
 [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) for every release,

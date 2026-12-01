@@ -358,6 +358,15 @@ export function whereElse(copies: number | null): string {
   return `${copies} copies of Claude are running (closing a window does not quit one): look in another copy's window.`
 }
 
+/**
+ * Whether a pane that closes is this one and the person closed it: only that
+ * means not to open it again. A reload or the session's end closes it too.
+ */
+export const isClosedByHand = (
+  close: { id: string; origin: { kind: string } },
+  pane: string,
+): boolean => close.id === pane && close.origin.kind === 'person'
+
 /** The time a row is sorted and cut off by. */
 export const timeFor = (row: Row, key: SortKey): number | null =>
   key === 'touch' ? touchAt(row) : row.activityAt
